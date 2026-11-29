@@ -55,6 +55,12 @@ compile_error!("features `tao` and `winit` are mutually exclusive");
 #[cfg(not(any(feature = "tao", feature = "winit")))]
 compile_error!("enable exactly one backend feature: `tao` or `winit`");
 
+#[cfg(feature = "tao")]
+pub use tao;
+
+#[cfg(feature = "winit")]
+pub use winit;
+
 mod block_on;
 #[cfg(feature = "event")]
 pub mod event;
