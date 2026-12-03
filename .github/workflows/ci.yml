@@ -101,13 +101,15 @@ jobs:
             xauth \
             xvfb
       - name: Test on Linux with Xvfb
+        timeout-minutes: 5
         if: runner.os == 'Linux'
         env:
           WINIT_UNIX_BACKEND: x11
-        run: xvfb-run --auto-servernum cargo test --no-default-features --features "${{ matrix.features }}"
+        run: xvfb-run --auto-servernum cargo test --no-default-features --features "${{ matrix.features }}" -- --nocapture
       - name: Test on Windows
+        timeout-minutes: 5
         if: runner.os == 'Windows'
-        run: cargo test --no-default-features --features "${{ matrix.features }}"
+        run: cargo test --no-default-features --features "${{ matrix.features }}" -- --nocapture
 
   docs:
     name: Documentation (${{ matrix.os }})

@@ -18,7 +18,7 @@ use super::{DEFAULT_EVENT_CAPACITY, EventQueue, EventQueueSender, SubmitError};
 #[derive(Debug)]
 pub enum EventKind {
     /// A regular Tao event, converted to an owned `'static` value.
-    Tao(tao::event::Event<'static, ()>),
+    Tao(tao::event::Event<'static, crate::FuturePoll>),
     /// A window's scale factor changed.
     ///
     /// Tao reports this through [`tao::event::WindowEvent::ScaleFactorChanged`] with a
@@ -34,7 +34,8 @@ pub enum EventKind {
     },
 }
 
-pub(crate) type Operation = Box<dyn FnOnce(&EventLoopWindowTarget<()>, &mut ControlFlow) + Send>;
+pub(crate) type Operation =
+    Box<dyn FnOnce(&EventLoopWindowTarget<crate::FuturePoll>, &mut ControlFlow) + Send>;
 
 /// Event stream and event-loop operation handle for the Tao backend.
 ///
@@ -53,7 +54,7 @@ pub struct Event {
 
 impl Event {
     pub(crate) fn new(
-        proxy: EventLoopProxy<()>,
+        proxy: EventLoopProxy<crate::FuturePoll>,
     ) -> (Self, EventQueueSender<EventKind>, Receiver<Operation>) {
         let (events, event_sender) = EventQueue::bounded(DEFAULT_EVENT_CAPACITY);
         let (operation_sender, operation_receiver) = async_channel::bounded(64);
@@ -110,7 +111,7 @@ pub trait Submitter {
     /// use taao::EventLoopBlockOn;
     /// use taao::event::Submitter;
     ///
-    /// let mut event_loop = tao::event_loop::EventLoop::new();
+    /// let mut event_loop = tao::event_loop::EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
     /// event_loop.block_on_with_events(async |mut events| -> Result<(), Box<dyn std::error::Error>> {
     ///     let submitter = events.submitter();
     ///     // The stream and submitter can be moved into independent futures.
@@ -130,14 +131,18 @@ pub trait Submitter {
     /// ```
     fn submit<R: Send + 'static>(
         &self,
-        operation: impl FnOnce(&EventLoopWindowTarget<()>, &mut ControlFlow) -> R + Send + 'static,
+        operation: impl FnOnce(&EventLoopWindowTarget<crate::FuturePoll>, &mut ControlFlow) -> R
+        + Send
+        + 'static,
     ) -> impl std::future::Future<Output = Result<R, SubmitError>> + Send;
 }
 
 impl Submitter for Event {
     async fn submit<R: Send + 'static>(
         &self,
-        operation: impl FnOnce(&EventLoopWindowTarget<()>, &mut ControlFlow) -> R + Send + 'static,
+        operation: impl FnOnce(&EventLoopWindowTarget<crate::FuturePoll>, &mut ControlFlow) -> R
+        + Send
+        + 'static,
     ) -> Result<R, SubmitError> {
         self.submitter.submit(operation).await
     }
@@ -151,7 +156,7 @@ impl Submitter for Event {
 #[derive(Clone)]
 pub struct EventSubmitter {
     operations: Sender<Operation>,
-    proxy: EventLoopProxy<()>,
+    proxy: EventLoopProxy<crate::FuturePoll>,
 }
 
 impl Submitter for EventSubmitter {
@@ -163,7 +168,9 @@ impl Submitter for EventSubmitter {
     /// Returns [`SubmitError`] if the event-loop run ends before the operation completes.
     async fn submit<R: Send + 'static>(
         &self,
-        operation: impl FnOnce(&EventLoopWindowTarget<()>, &mut ControlFlow) -> R + Send + 'static,
+        operation: impl FnOnce(&EventLoopWindowTarget<crate::FuturePoll>, &mut ControlFlow) -> R
+        + Send
+        + 'static,
     ) -> Result<R, SubmitError> {
         let (reply_sender, reply_receiver) = async_channel::bounded(1);
         if self
@@ -182,7 +189,7 @@ impl Submitter for EventSubmitter {
         }
         #[cfg(feature = "tracing")]
         tracing::trace!(target: "taao::event", backend = "tao", "submitted operation queued");
-        if let Err(error) = self.proxy.send_event(()) {
+        if let Err(error) = self.proxy.send_event(crate::FuturePoll) {
             #[cfg(feature = "tracing")]
             tracing::error!(target: "taao::event", backend = "tao", %error, "failed to wake event loop for submitted operation");
             #[cfg(not(feature = "tracing"))]
@@ -201,11 +208,11 @@ impl Stream for Event {
     }
 }
 
-pub(crate) fn from_tao(event: tao::event::Event<'_, ()>) -> Option<EventKind> {
+pub(crate) fn from_tao(event: tao::event::Event<'_, crate::FuturePoll>) -> Option<EventKind> {
     use tao::event::{Event as TaoEvent, WindowEvent};
 
     match event {
-        TaoEvent::UserEvent(())
+        TaoEvent::UserEvent(crate::FuturePoll)
         | TaoEvent::NewEvents(_)
         | TaoEvent::MainEventsCleared
         | TaoEvent::RedrawEventsCleared

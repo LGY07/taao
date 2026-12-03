@@ -45,11 +45,14 @@ subscriber.
 
 ## Running a Future
 
+Build the backend event loop with `taao::FuturePoll`, a zero-sized notification type.
+The driver polls the future once at initialization, then only on user-event notifications.
+
 ```rust,ignore
-use tao::event_loop::EventLoop;
+use tao::event_loop::EventLoopBuilder;
 use taao::EventLoopBlockOn;
 
-let mut event_loop = EventLoop::new();
+let mut event_loop = EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
 let value = event_loop.block_on(async { 42 })?;
 assert_eq!(value, 42);
 ```

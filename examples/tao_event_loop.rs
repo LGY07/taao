@@ -5,10 +5,10 @@ use taao::EventLoopBlockOn;
 use taao::event::{EventKind, Submitter};
 use tao::dpi::LogicalSize;
 use tao::event::{Event as TaoEvent, WindowEvent};
-use tao::event_loop::EventLoop;
 
 fn main() -> Result<(), taao::BlockOnError> {
-    let mut event_loop = EventLoop::new();
+    let mut event_loop =
+        tao::event_loop::EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
 
     event_loop.block_on_with_events(async |mut events| {
         // Window creation must happen on the event-loop thread, so submit it to the driver.

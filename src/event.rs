@@ -30,7 +30,7 @@
 //! use taao::EventLoopBlockOn;
 //! use taao::event::{EventKind, Submitter};
 //!
-//! let mut event_loop = tao::event_loop::EventLoop::new();
+//! let mut event_loop = tao::event_loop::EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
 //! event_loop.block_on_with_events(async |mut events| -> Result<(), Box<dyn std::error::Error>> {
 //!     while let Some(kind) = events.next().await {
 //!         if matches!(kind, EventKind::Tao(tao::event::Event::WindowEvent { .. })) {
@@ -92,6 +92,15 @@ impl std::fmt::Display for SubmitError {
 }
 
 impl std::error::Error for SubmitError {}
+
+// Closing alone leaves queued closures alive while submitter handles retain senders.
+// Drop them explicitly so their reply channels close and pending submissions resolve.
+pub(crate) fn close_operations<T>(operations: &Option<Receiver<T>>) {
+    if let Some(operations) = operations {
+        operations.close();
+        while operations.try_recv().is_ok() {}
+    }
+}
 
 pub(crate) const DEFAULT_EVENT_CAPACITY: usize = 256;
 

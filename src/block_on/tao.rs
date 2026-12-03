@@ -16,7 +16,7 @@ use tao::platform::run_return::EventLoopExtRunReturn;
 use crate::BlockOnError;
 
 struct EventLoopWake {
-    proxy: tao::event_loop::EventLoopProxy<()>,
+    proxy: tao::event_loop::EventLoopProxy<crate::FuturePoll>,
     notified: AtomicBool,
 }
 
@@ -27,7 +27,7 @@ impl Wake for EventLoopWake {
 
     fn wake_by_ref(self: &Arc<Self>) {
         if !self.notified.swap(true, Ordering::AcqRel)
-            && let Err(error) = self.proxy.send_event(())
+            && let Err(error) = self.proxy.send_event(crate::FuturePoll)
         {
             #[cfg(feature = "tracing")]
             tracing::trace!(target: "taao::block_on", %error, "Tao wake notification was rejected");
@@ -63,7 +63,7 @@ fn wait_on_pending(control_flow: &mut ControlFlow) {
 }
 
 pub(crate) fn block_on<F>(
-    event_loop: &mut EventLoop<()>,
+    event_loop: &mut EventLoop<crate::FuturePoll>,
     future: F,
 ) -> Result<F::Output, BlockOnError>
 where
@@ -82,7 +82,7 @@ where
 
 #[cfg(feature = "event")]
 pub(crate) fn block_on_with_events<F, Output>(
-    event_loop: &mut EventLoop<()>,
+    event_loop: &mut EventLoop<crate::FuturePoll>,
     handler: F,
 ) -> Result<Output, BlockOnError>
 where
@@ -106,13 +106,17 @@ where
 }
 
 pub(crate) fn block_on_with_callback<F, C>(
-    event_loop: &mut EventLoop<()>,
+    event_loop: &mut EventLoop<crate::FuturePoll>,
     future: F,
     callback: C,
 ) -> Result<F::Output, BlockOnError>
 where
     F: Future,
-    C: FnMut(Event<'_, ()>, &EventLoopWindowTarget<()>, &mut ControlFlow),
+    C: FnMut(
+        Event<'_, crate::FuturePoll>,
+        &EventLoopWindowTarget<crate::FuturePoll>,
+        &mut ControlFlow,
+    ),
 {
     let proxy = event_loop.create_proxy();
     run(
@@ -126,16 +130,20 @@ where
 }
 
 fn run<F, C, P>(
-    event_loop: &mut EventLoop<()>,
+    event_loop: &mut EventLoop<crate::FuturePoll>,
     future: F,
     mut callback: C,
     _operations: Operations,
-    proxy: tao::event_loop::EventLoopProxy<()>,
+    proxy: tao::event_loop::EventLoopProxy<crate::FuturePoll>,
     mut on_pending: P,
 ) -> Result<F::Output, BlockOnError>
 where
     F: Future,
-    C: FnMut(Event<'_, ()>, &EventLoopWindowTarget<()>, &mut ControlFlow),
+    C: FnMut(
+        Event<'_, crate::FuturePoll>,
+        &EventLoopWindowTarget<crate::FuturePoll>,
+        &mut ControlFlow,
+    ),
     P: FnMut(&mut ControlFlow),
 {
     #[cfg(feature = "tracing")]
@@ -150,26 +158,21 @@ where
     let mut output = None;
 
     event_loop.run_return(|event, _target, _control_flow| {
-        let is_user_event = matches!(&event, Event::UserEvent(()));
-        let should_poll =
-            matches!(&event, Event::NewEvents(_) | Event::MainEventsCleared) || is_user_event;
+        let is_user_event = matches!(&event, Event::UserEvent(crate::FuturePoll));
+        let is_init = matches!(&event, Event::NewEvents(tao::event::StartCause::Init));
 
         #[cfg(feature = "event")]
-        if let Some(operations) = &_operations {
+        if is_user_event && let Some(operations) = &_operations {
             while let Ok(operation) = operations.try_recv() {
                 operation(_target, _control_flow);
             }
         }
 
-        if matches!(&event, Event::NewEvents(tao::event::StartCause::Init)) {
+        if is_init {
             *_control_flow = ControlFlow::Wait;
         }
         if !is_user_event {
             callback(event, _target, _control_flow);
-        }
-
-        if is_user_event {
-            wake.notified.store(false, Ordering::Release);
         }
 
         if output.is_some() {
@@ -177,7 +180,7 @@ where
             return;
         }
 
-        if should_poll {
+        if is_init || is_user_event {
             wake.notified.store(false, Ordering::Release);
             if let Poll::Ready(result) = future.as_mut().poll(&mut context) {
                 output = Some(result);
@@ -189,6 +192,9 @@ where
             }
         }
     });
+
+    #[cfg(feature = "event")]
+    crate::event::close_operations(&_operations);
 
     match output {
         Some(output) => Ok(output),

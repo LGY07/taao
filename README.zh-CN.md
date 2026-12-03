@@ -42,11 +42,14 @@ subscriber。
 
 ## 运行 Future
 
+创建事件循环时，请将用户事件类型设为零大小的 `taao::FuturePoll`。
+驱动仅在初始化时首次轮询 Future，此后只在收到用户事件通知时轮询。
+
 ```rust,ignore
-use tao::event_loop::EventLoop;
+use tao::event_loop::EventLoopBuilder;
 use taao::EventLoopBlockOn;
 
-let mut event_loop = EventLoop::new();
+let mut event_loop = EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
 let value = event_loop.block_on(async { 42 })?;
 assert_eq!(value, 42);
 ```

@@ -17,7 +17,7 @@
 //! # fn run() -> Result<(), taao::BlockOnError> {
 //! use taao::EventLoopBlockOn;
 //!
-//! let mut event_loop = tao::event_loop::EventLoop::new();
+//! let mut event_loop = tao::event_loop::EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
 //! let answer = event_loop.block_on(async { 42 })?;
 //! assert_eq!(answer, 42);
 //! # Ok(())
@@ -74,14 +74,21 @@ use std::future::Future;
 #[cfg(feature = "event")]
 use std::ops::AsyncFnOnce;
 
+/// Zero-sized request to poll the future on the event-loop thread.
+///
+/// Build the backend event loop with this user-event type using `with_user_event()`.
+/// Notifications are handled internally and are not forwarded to callbacks or streams.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FuturePoll;
+
 #[cfg(any(
     all(feature = "tao", not(target_os = "ios")),
     all(feature = "winit", not(any(target_os = "ios", target_arch = "wasm32")))
 ))]
 /// Extension trait that runs a future to completion on the backend's event-loop thread.
 ///
-/// Implemented for [`tao::event_loop::EventLoop<()>`](https://docs.rs/tao/0.37/tao/event_loop/struct.EventLoop.html) with the `tao` feature and for
-/// [`winit::event_loop::EventLoop<()>`](https://docs.rs/winit/0.30/winit/event_loop/struct.EventLoop.html) with the `winit` feature. Both implementations are
+/// Implemented for [`tao::event_loop::EventLoop<taao::FuturePoll>`](https://docs.rs/tao/0.37/tao/event_loop/struct.EventLoop.html) with the `tao` feature and for
+/// [`winit::event_loop::EventLoop<taao::FuturePoll>`](https://docs.rs/winit/0.30/winit/event_loop/struct.EventLoop.html) with the `winit` feature. Both implementations are
 /// unavailable on iOS, where the platform must drive the event loop, and the winit one is
 /// additionally unavailable for WebAssembly.
 pub trait EventLoopBlockOn {
@@ -102,7 +109,7 @@ pub trait EventLoopBlockOn {
     /// # fn run() -> Result<(), taao::BlockOnError> {
     /// use taao::EventLoopBlockOn;
     ///
-    /// let mut event_loop = tao::event_loop::EventLoop::new();
+    /// let mut event_loop = tao::event_loop::EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
     /// let answer = event_loop.block_on(async { 42 })?;
     /// assert_eq!(answer, 42);
     /// # Ok(())
@@ -121,6 +128,8 @@ pub trait EventLoopBlockOn {
     /// The callback receives raw backend events, including loop-phase events, but not
     /// internal wake notifications. No event queue or `event` feature is required.
     /// It may borrow local state. Keep it short to avoid delaying the future and events.
+    /// If shared state changes make the future ready, wake it explicitly; backend events
+    /// alone do not trigger another poll.
     /// The backend context allows window creation, control-flow changes, and loop exit.
     /// Returns the future's output or the same errors as [`block_on`](Self::block_on).
     ///
@@ -128,7 +137,7 @@ pub trait EventLoopBlockOn {
     /// # #[cfg(feature = "tao")]
     /// # fn run() -> Result<(), taao::BlockOnError> {
     /// use taao::EventLoopBlockOn;
-    /// let mut event_loop = tao::event_loop::EventLoop::new();
+    /// let mut event_loop = tao::event_loop::EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
     /// let mut count = 0;
     /// let value = event_loop.block_on_with_callback(async { 42 }, |event, target, flow| {
     ///     count += 1;
@@ -148,8 +157,8 @@ pub trait EventLoopBlockOn {
     where
         F: Future,
         C: FnMut(
-            tao::event::Event<'_, ()>,
-            &tao::event_loop::EventLoopWindowTarget<()>,
+            tao::event::Event<'_, crate::FuturePoll>,
+            &tao::event_loop::EventLoopWindowTarget<crate::FuturePoll>,
             &mut tao::event_loop::ControlFlow,
         );
 
@@ -158,13 +167,15 @@ pub trait EventLoopBlockOn {
     /// The callback receives raw backend events, including loop-phase events, but not
     /// internal wake notifications. No event queue or `event` feature is required.
     /// It may borrow local state. Keep it short to avoid delaying the future and events.
+    /// If shared state changes make the future ready, wake it explicitly; backend events
+    /// alone do not trigger another poll.
     /// The backend context allows window creation, control-flow changes, and loop exit.
     /// Returns the future's output or the same errors as [`block_on`](Self::block_on).
     ///
     /// ```no_run
     /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// use taao::EventLoopBlockOn;
-    /// let mut event_loop = winit::event_loop::EventLoop::new()?;
+    /// let mut event_loop = winit::event_loop::EventLoop::<taao::FuturePoll>::with_user_event().build()?;
     /// let mut count = 0;
     /// let value = event_loop.block_on_with_callback(async { 42 }, |event, active| {
     ///     count += 1;
@@ -183,7 +194,7 @@ pub trait EventLoopBlockOn {
     ) -> Result<F::Output, BlockOnError>
     where
         F: Future,
-        C: FnMut(winit::event::Event<()>, &winit::event_loop::ActiveEventLoop);
+        C: FnMut(winit::event::Event<crate::FuturePoll>, &winit::event_loop::ActiveEventLoop);
 
     /// Runs `future` on the event-loop thread like [`block_on`](EventLoopBlockOn::block_on),
     /// and additionally passes it an [`event::Event`] handle.
@@ -202,7 +213,7 @@ pub trait EventLoopBlockOn {
     /// use futures_lite::StreamExt;
     /// use taao::EventLoopBlockOn;
     ///
-    /// let mut event_loop = tao::event_loop::EventLoop::new();
+    /// let mut event_loop = tao::event_loop::EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
     /// event_loop.block_on_with_events(async |mut events| {
     ///     while let Some(kind) = events.next().await {
     ///         // Handle backend events here.
@@ -244,7 +255,7 @@ impl fmt::Display for BlockOnError {
 impl std::error::Error for BlockOnError {}
 
 #[cfg(all(feature = "tao", not(target_os = "ios")))]
-impl EventLoopBlockOn for tao::event_loop::EventLoop<()> {
+impl EventLoopBlockOn for tao::event_loop::EventLoop<crate::FuturePoll> {
     fn block_on<F>(&mut self, future: F) -> Result<F::Output, BlockOnError>
     where
         F: Future,
@@ -260,8 +271,8 @@ impl EventLoopBlockOn for tao::event_loop::EventLoop<()> {
     where
         F: Future,
         C: FnMut(
-            tao::event::Event<'_, ()>,
-            &tao::event_loop::EventLoopWindowTarget<()>,
+            tao::event::Event<'_, crate::FuturePoll>,
+            &tao::event_loop::EventLoopWindowTarget<crate::FuturePoll>,
             &mut tao::event_loop::ControlFlow,
         ),
     {
@@ -283,7 +294,7 @@ impl EventLoopBlockOn for tao::event_loop::EventLoop<()> {
     not(feature = "tao"),
     not(any(target_os = "ios", target_arch = "wasm32"))
 ))]
-impl EventLoopBlockOn for winit::event_loop::EventLoop<()> {
+impl EventLoopBlockOn for winit::event_loop::EventLoop<crate::FuturePoll> {
     fn block_on<F>(&mut self, future: F) -> Result<F::Output, BlockOnError>
     where
         F: Future,
@@ -298,7 +309,7 @@ impl EventLoopBlockOn for winit::event_loop::EventLoop<()> {
     ) -> Result<F::Output, BlockOnError>
     where
         F: Future,
-        C: FnMut(winit::event::Event<()>, &winit::event_loop::ActiveEventLoop),
+        C: FnMut(winit::event::Event<crate::FuturePoll>, &winit::event_loop::ActiveEventLoop),
     {
         block_on::winit::block_on_with_callback(self, future, callback)
     }

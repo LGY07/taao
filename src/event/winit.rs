@@ -15,7 +15,7 @@ use super::{DEFAULT_EVENT_CAPACITY, EventQueue, EventQueueSender, SubmitError};
 #[derive(Debug)]
 pub enum EventKind {
     /// A regular winit application event.
-    Winit(winit::event::Event<()>),
+    Winit(winit::event::Event<crate::FuturePoll>),
 }
 
 pub(crate) type Operation = Box<dyn FnOnce(&ActiveEventLoop) + Send>;
@@ -37,7 +37,7 @@ pub struct Event {
 
 impl Event {
     pub(crate) fn new(
-        proxy: EventLoopProxy<()>,
+        proxy: EventLoopProxy<crate::FuturePoll>,
     ) -> (Self, EventQueueSender<EventKind>, Receiver<Operation>) {
         let (events, event_sender) = EventQueue::bounded(DEFAULT_EVENT_CAPACITY);
         let (operation_sender, operation_receiver) = async_channel::bounded(64);
@@ -93,7 +93,7 @@ pub trait Submitter {
     /// use taao::EventLoopBlockOn;
     /// use taao::event::Submitter;
     ///
-    /// let mut event_loop = winit::event_loop::EventLoop::new()?;
+    /// let mut event_loop = winit::event_loop::EventLoop::<taao::FuturePoll>::with_user_event().build()?;
     /// event_loop.block_on_with_events(async |mut events| -> Result<(), Box<dyn std::error::Error>> {
     ///     let submitter = events.submitter();
     ///     // The stream and submitter can be moved into independent futures.
@@ -136,7 +136,7 @@ impl Submitter for Event {
 #[derive(Clone)]
 pub struct EventSubmitter {
     operations: Sender<Operation>,
-    proxy: EventLoopProxy<()>,
+    proxy: EventLoopProxy<crate::FuturePoll>,
 }
 
 impl Submitter for EventSubmitter {
@@ -167,7 +167,7 @@ impl Submitter for EventSubmitter {
         }
         #[cfg(feature = "tracing")]
         tracing::trace!(target: "taao::event", backend = "winit", "submitted operation queued");
-        if let Err(error) = self.proxy.send_event(()) {
+        if let Err(error) = self.proxy.send_event(crate::FuturePoll) {
             #[cfg(feature = "tracing")]
             tracing::error!(target: "taao::event", backend = "winit", %error, "failed to wake event loop for submitted operation");
             #[cfg(not(feature = "tracing"))]
