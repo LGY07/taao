@@ -2140,11 +2140,12 @@ dependencies = [
 
 [[package]]
 name = "taao"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "async-executor",
  "async-fs",
+ "futures-core",
  "futures-lite",
  "tao",
  "tracing",

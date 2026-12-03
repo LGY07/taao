@@ -57,6 +57,30 @@ assert_eq!(value, 42);
 `block_on` drives the event loop and returns when the future completes. When the future is woken, taao uses the
 event-loop proxy to notify the event-loop thread to poll it again.
 
+## Synchronous Event Callback
+
+`block_on_with_callback(future, callback)` dispatches raw backend events synchronously
+on the event-loop thread, without allocating an event queue or enabling `event`.
+The callback may borrow local state. Internal wake notifications are filtered out;
+loop-phase events are included. Keep callbacks short to avoid blocking event processing.
+
+With Tao, the callback receives the event, window target, and mutable control flow:
+
+```rust,ignore
+let value = event_loop.block_on_with_callback(async { 42 }, |event, target, control_flow| {
+    if let tao::event::Event::WindowEvent {
+        event: tao::event::WindowEvent::CloseRequested, ..
+    } = event {
+        *control_flow = tao::event_loop::ControlFlow::Exit;
+    }
+})?;
+```
+
+With winit, use `|event, active_event_loop| { ... }`. The backend context allows direct
+window creation and control-flow changes. Callback control-flow settings are preserved;
+when the future completes, the loop exits and returns its output. If the callback exits
+the loop while the future is pending, the result is `BlockOnError::EventLoopExited`.
+
 ## Receiving Events and Submitting Operations
 
 With the `event` feature enabled, `block_on_with_events` provides a stream of events. Use `futures_lite::StreamExt` to

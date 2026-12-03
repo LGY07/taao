@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use async_channel::{Receiver, Sender};
-use futures_lite::Stream;
+use futures_core::Stream;
 use winit::event_loop::{ActiveEventLoop, EventLoopProxy};
 
 use super::{DEFAULT_EVENT_CAPACITY, EventQueue, EventQueueSender, SubmitError};
@@ -24,7 +24,7 @@ pub(crate) type Operation = Box<dyn FnOnce(&ActiveEventLoop) + Send>;
 ///
 /// This is the value handed to the future by
 /// [`block_on_with_events`](crate::EventLoopBlockOn::block_on_with_events). It implements
-/// [`futures_lite::Stream`] with item type [`EventKind`], yielding backend events as they
+/// [`futures_core::Stream`] with item type [`EventKind`], yielding backend events as they
 /// arrive, and its [`submit`](Submitter::submit) method runs closures on the event-loop
 /// thread. Use [`Event::submitter`] to submit from separate tasks.
 ///

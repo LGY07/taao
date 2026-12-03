@@ -9,7 +9,8 @@ use std::task::{Context, Poll, Wake, Waker};
 #[cfg(feature = "event")]
 use async_channel::Receiver;
 use tao::event::Event;
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopWindowTarget};
+
 use tao::platform::run_return::EventLoopExtRunReturn;
 
 use crate::BlockOnError;
@@ -36,24 +37,8 @@ impl Wake for EventLoopWake {
     }
 }
 
-#[cfg(feature = "event")]
-type EventSink = Option<crate::event::EventQueueSender<crate::event::EventKind>>;
-#[cfg(not(feature = "event"))]
-type EventSink = EventFeatureDisabled;
-
 #[cfg(not(feature = "event"))]
 struct EventFeatureDisabled;
-
-fn empty_event_sink() -> EventSink {
-    #[cfg(feature = "event")]
-    {
-        None
-    }
-    #[cfg(not(feature = "event"))]
-    {
-        EventFeatureDisabled
-    }
-}
 
 #[cfg(feature = "event")]
 type Operations = Option<Receiver<crate::event::tao::Operation>>;
@@ -71,6 +56,12 @@ fn empty_operations() -> Operations {
     }
 }
 
+fn wait_on_pending(control_flow: &mut ControlFlow) {
+    if *control_flow != ControlFlow::Exit {
+        *control_flow = ControlFlow::Wait;
+    }
+}
+
 pub(crate) fn block_on<F>(
     event_loop: &mut EventLoop<()>,
     future: F,
@@ -82,9 +73,10 @@ where
     run(
         event_loop,
         future,
-        empty_event_sink(),
+        |_, _, _| {},
         empty_operations(),
         proxy,
+        wait_on_pending,
     )
 }
 
@@ -99,18 +91,52 @@ where
     let proxy = event_loop.create_proxy();
     let (event, events, operations) = crate::event::tao::Event::new(proxy.clone());
     let future = async move { handler(event).await };
-    run(event_loop, future, Some(events), Some(operations), proxy)
+    run(
+        event_loop,
+        future,
+        move |event, _, _| {
+            if let Some(event) = crate::event::tao::from_tao(event) {
+                events.send(event);
+            }
+        },
+        Some(operations),
+        proxy,
+        wait_on_pending,
+    )
 }
 
-fn run<F>(
+pub(crate) fn block_on_with_callback<F, C>(
     event_loop: &mut EventLoop<()>,
     future: F,
-    _events: EventSink,
-    _operations: Operations,
-    proxy: tao::event_loop::EventLoopProxy<()>,
+    callback: C,
 ) -> Result<F::Output, BlockOnError>
 where
     F: Future,
+    C: FnMut(Event<'_, ()>, &EventLoopWindowTarget<()>, &mut ControlFlow),
+{
+    let proxy = event_loop.create_proxy();
+    run(
+        event_loop,
+        future,
+        callback,
+        empty_operations(),
+        proxy,
+        |_| {},
+    )
+}
+
+fn run<F, C, P>(
+    event_loop: &mut EventLoop<()>,
+    future: F,
+    mut callback: C,
+    _operations: Operations,
+    proxy: tao::event_loop::EventLoopProxy<()>,
+    mut on_pending: P,
+) -> Result<F::Output, BlockOnError>
+where
+    F: Future,
+    C: FnMut(Event<'_, ()>, &EventLoopWindowTarget<()>, &mut ControlFlow),
+    P: FnMut(&mut ControlFlow),
 {
     #[cfg(feature = "tracing")]
     tracing::debug!(target: "taao::block_on", backend = "tao", "starting event-loop future");
@@ -135,11 +161,11 @@ where
             }
         }
 
-        #[cfg(feature = "event")]
-        if let Some(sender) = &_events
-            && let Some(event) = crate::event::tao::from_tao(event)
-        {
-            sender.send(event);
+        if matches!(&event, Event::NewEvents(tao::event::StartCause::Init)) {
+            *_control_flow = ControlFlow::Wait;
+        }
+        if !is_user_event {
+            callback(event, _target, _control_flow);
         }
 
         if is_user_event {
@@ -158,8 +184,8 @@ where
                 *_control_flow = ControlFlow::Exit;
                 #[cfg(feature = "tracing")]
                 tracing::debug!(target: "taao::block_on", backend = "tao", "future completed");
-            } else if *_control_flow != ControlFlow::Exit {
-                *_control_flow = ControlFlow::Wait;
+            } else {
+                on_pending(_control_flow);
             }
         }
     });

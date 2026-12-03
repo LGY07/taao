@@ -9,7 +9,6 @@ use std::task::{Context, Poll, Wake, Waker};
 #[cfg(feature = "event")]
 use async_channel::Receiver;
 use winit::application::ApplicationHandler;
-#[cfg(feature = "event")]
 use winit::event::Event as WinitEvent;
 use winit::event::{DeviceEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -40,23 +39,22 @@ impl Wake for EventLoopWake {
     }
 }
 
-struct Driver<F: Future> {
+struct Driver<F: Future, C, P> {
+    callback: C,
+    on_pending: P,
     future: Pin<Box<F>>,
     output: Option<F::Output>,
     wake: Arc<EventLoopWake>,
     waker: Waker,
     #[cfg(feature = "event")]
-    events: Option<crate::event::EventQueueSender<crate::event::EventKind>>,
-    #[cfg(feature = "event")]
     operations: Option<Receiver<crate::event::winit::Operation>>,
 }
 
-impl<F: Future> Driver<F> {
-    #[cfg(feature = "event")]
-    fn send(&self, event: WinitEvent<()>) {
-        if let Some(sender) = &self.events {
-            sender.send(crate::event::EventKind::Winit(event));
-        }
+impl<F: Future, C: FnMut(WinitEvent<()>, &ActiveEventLoop), P: FnMut(&ActiveEventLoop)>
+    Driver<F, C, P>
+{
+    fn send(&mut self, event: WinitEvent<()>, event_loop: &ActiveEventLoop) {
+        (self.callback)(event, event_loop);
     }
 
     #[cfg(feature = "event")]
@@ -77,6 +75,8 @@ impl<F: Future> Driver<F> {
         let mut context = Context::from_waker(&self.waker);
         if let Poll::Ready(output) = self.future.as_mut().poll(&mut context) {
             self.output = Some(output);
+            // Windows may enter its wait once more before observing the exit flag.
+            event_loop.set_control_flow(ControlFlow::Poll);
             event_loop.exit();
             #[cfg(feature = "tracing")]
             tracing::debug!(target: "taao::block_on", backend = "winit", "future completed");
@@ -90,10 +90,11 @@ impl<F: Future> Driver<F> {
     }
 }
 
-impl<F: Future> ApplicationHandler<()> for Driver<F> {
+impl<F: Future, C: FnMut(WinitEvent<()>, &ActiveEventLoop), P: FnMut(&ActiveEventLoop)>
+    ApplicationHandler<()> for Driver<F, C, P>
+{
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
-        #[cfg(feature = "event")]
-        self.send(WinitEvent::NewEvents(_cause));
+        self.send(WinitEvent::NewEvents(_cause), event_loop);
         self.after_callback(event_loop);
     }
 
@@ -103,11 +104,13 @@ impl<F: Future> ApplicationHandler<()> for Driver<F> {
         _window_id: WindowId,
         _event: WindowEvent,
     ) {
-        #[cfg(feature = "event")]
-        self.send(WinitEvent::WindowEvent {
-            window_id: _window_id,
-            event: _event,
-        });
+        self.send(
+            WinitEvent::WindowEvent {
+                window_id: _window_id,
+                event: _event,
+            },
+            event_loop,
+        );
         self.after_callback(event_loop);
     }
 
@@ -117,17 +120,18 @@ impl<F: Future> ApplicationHandler<()> for Driver<F> {
         _device_id: winit::event::DeviceId,
         _event: DeviceEvent,
     ) {
-        #[cfg(feature = "event")]
-        self.send(WinitEvent::DeviceEvent {
-            device_id: _device_id,
-            event: _event,
-        });
+        self.send(
+            WinitEvent::DeviceEvent {
+                device_id: _device_id,
+                event: _event,
+            },
+            event_loop,
+        );
         self.after_callback(event_loop);
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        #[cfg(feature = "event")]
-        self.send(WinitEvent::Resumed);
+        self.send(WinitEvent::Resumed, event_loop);
         self.after_callback(event_loop);
     }
 
@@ -136,31 +140,23 @@ impl<F: Future> ApplicationHandler<()> for Driver<F> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        #[cfg(feature = "event")]
-        self.send(WinitEvent::AboutToWait);
+        self.send(WinitEvent::AboutToWait, event_loop);
         self.after_callback(event_loop);
         if self.output.is_none() {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            (self.on_pending)(event_loop);
         }
     }
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
-        #[cfg(feature = "event")]
-        self.send(WinitEvent::Suspended);
+        self.send(WinitEvent::Suspended, event_loop);
         self.after_callback(event_loop);
     }
 
     fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
-        #[cfg(feature = "event")]
-        self.send(WinitEvent::MemoryWarning);
+        self.send(WinitEvent::MemoryWarning, event_loop);
         self.after_callback(event_loop);
     }
 }
-
-#[cfg(feature = "event")]
-type EventSink = Option<crate::event::EventQueueSender<crate::event::EventKind>>;
-#[cfg(not(feature = "event"))]
-type EventSink = EventFeatureDisabled;
 
 #[cfg(not(feature = "event"))]
 struct EventFeatureDisabled;
@@ -169,17 +165,6 @@ struct EventFeatureDisabled;
 type Operations = Option<Receiver<crate::event::winit::Operation>>;
 #[cfg(not(feature = "event"))]
 type Operations = EventFeatureDisabled;
-
-fn empty_event_sink() -> EventSink {
-    #[cfg(feature = "event")]
-    {
-        None
-    }
-    #[cfg(not(feature = "event"))]
-    {
-        EventFeatureDisabled
-    }
-}
 
 fn empty_operations() -> Operations {
     #[cfg(feature = "event")]
@@ -192,6 +177,10 @@ fn empty_operations() -> Operations {
     }
 }
 
+fn wait_on_pending(event_loop: &ActiveEventLoop) {
+    event_loop.set_control_flow(ControlFlow::Wait);
+}
+
 pub(crate) fn block_on<F>(
     event_loop: &mut EventLoop<()>,
     future: F,
@@ -199,7 +188,13 @@ pub(crate) fn block_on<F>(
 where
     F: Future,
 {
-    run(event_loop, future, empty_event_sink(), empty_operations())
+    run(
+        event_loop,
+        future,
+        |_, _| {},
+        empty_operations(),
+        wait_on_pending,
+    )
 }
 
 #[cfg(feature = "event")]
@@ -213,17 +208,52 @@ where
     let proxy = event_loop.create_proxy();
     let (event, events, operations) = crate::event::winit::Event::new(proxy);
     let future = async move { handler(event).await };
-    run(event_loop, future, Some(events), Some(operations))
+    run(
+        event_loop,
+        future,
+        move |event, _| {
+            events.send(crate::event::EventKind::Winit(event));
+        },
+        Some(operations),
+        wait_on_pending,
+    )
 }
 
-fn run<F>(
+pub(crate) fn block_on_with_callback<F, C>(
     event_loop: &mut EventLoop<()>,
     future: F,
-    _events: EventSink,
-    _operations: Operations,
+    mut callback: C,
 ) -> Result<F::Output, BlockOnError>
 where
     F: Future,
+    C: FnMut(WinitEvent<()>, &ActiveEventLoop),
+{
+    event_loop.set_control_flow(ControlFlow::Wait);
+    run(
+        event_loop,
+        future,
+        move |event, active| {
+            callback(event, active);
+            if active.exiting() {
+                active.set_control_flow(ControlFlow::Poll);
+            }
+        },
+        empty_operations(),
+        |_| {},
+    )
+}
+
+fn run<F, C, P>(
+    event_loop: &mut EventLoop<()>,
+    future: F,
+    callback: C,
+    _operations: Operations,
+    on_pending: P,
+) -> Result<F::Output, BlockOnError>
+where
+    F: Future,
+    C: FnMut(WinitEvent<()>, &ActiveEventLoop),
+    P: FnMut(&ActiveEventLoop),
 {
     #[cfg(feature = "tracing")]
     tracing::debug!(target: "taao::block_on", backend = "winit", "starting event-loop future");
@@ -233,12 +263,12 @@ where
     });
     let waker = Waker::from(Arc::clone(&wake));
     let mut driver = Driver {
+        callback,
+        on_pending,
         future: Box::pin(future),
         output: None,
         wake,
         waker,
-        #[cfg(feature = "event")]
-        events: _events,
         #[cfg(feature = "event")]
         operations: _operations,
     };

@@ -30,6 +30,10 @@
 //!
 //! With the `winit` feature, the same call works on the winit event loop.
 //!
+//! For synchronous event handling without an event queue, use
+//! [`EventLoopBlockOn::block_on_with_callback`]. It receives raw backend events and
+//! the backend context directly on the event-loop thread, without the `event` feature.
+//!
 //! # Events and event-loop operations
 //!
 //! With the `event` feature, `EventLoopBlockOn::block_on_with_events` additionally hands
@@ -112,6 +116,75 @@ pub trait EventLoopBlockOn {
     where
         F: Future;
 
+    /// Runs `future` with a synchronous callback on the event-loop thread.
+    ///
+    /// The callback receives raw backend events, including loop-phase events, but not
+    /// internal wake notifications. No event queue or `event` feature is required.
+    /// It may borrow local state. Keep it short to avoid delaying the future and events.
+    /// The backend context allows window creation, control-flow changes, and loop exit.
+    /// Returns the future's output or the same errors as [`block_on`](Self::block_on).
+    ///
+    /// ```no_run
+    /// # #[cfg(feature = "tao")]
+    /// # fn run() -> Result<(), taao::BlockOnError> {
+    /// use taao::EventLoopBlockOn;
+    /// let mut event_loop = tao::event_loop::EventLoop::new();
+    /// let mut count = 0;
+    /// let value = event_loop.block_on_with_callback(async { 42 }, |event, target, flow| {
+    ///     count += 1;
+    ///     // Handle the event or create a window using target here.
+    /// })?;
+    /// assert_eq!(value, 42);
+    /// # Ok(())
+    /// # }
+    /// # fn main() {}
+    /// ```
+    #[cfg(feature = "tao")]
+    fn block_on_with_callback<F, C>(
+        &mut self,
+        future: F,
+        callback: C,
+    ) -> Result<F::Output, BlockOnError>
+    where
+        F: Future,
+        C: FnMut(
+            tao::event::Event<'_, ()>,
+            &tao::event_loop::EventLoopWindowTarget<()>,
+            &mut tao::event_loop::ControlFlow,
+        );
+
+    /// Runs `future` with a synchronous callback on the event-loop thread.
+    ///
+    /// The callback receives raw backend events, including loop-phase events, but not
+    /// internal wake notifications. No event queue or `event` feature is required.
+    /// It may borrow local state. Keep it short to avoid delaying the future and events.
+    /// The backend context allows window creation, control-flow changes, and loop exit.
+    /// Returns the future's output or the same errors as [`block_on`](Self::block_on).
+    ///
+    /// ```no_run
+    /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
+    /// use taao::EventLoopBlockOn;
+    /// let mut event_loop = winit::event_loop::EventLoop::new()?;
+    /// let mut count = 0;
+    /// let value = event_loop.block_on_with_callback(async { 42 }, |event, active| {
+    ///     count += 1;
+    ///     // Handle the event or create a window using active here.
+    /// })?;
+    /// assert_eq!(value, 42);
+    /// # Ok(())
+    /// # }
+    /// # fn main() {}
+    /// ```
+    #[cfg(all(feature = "winit", not(feature = "tao")))]
+    fn block_on_with_callback<F, C>(
+        &mut self,
+        future: F,
+        callback: C,
+    ) -> Result<F::Output, BlockOnError>
+    where
+        F: Future,
+        C: FnMut(winit::event::Event<()>, &winit::event_loop::ActiveEventLoop);
+
     /// Runs `future` on the event-loop thread like [`block_on`](EventLoopBlockOn::block_on),
     /// and additionally passes it an [`event::Event`] handle.
     ///
@@ -179,6 +252,22 @@ impl EventLoopBlockOn for tao::event_loop::EventLoop<()> {
         block_on::tao::block_on(self, future)
     }
 
+    fn block_on_with_callback<F, C>(
+        &mut self,
+        future: F,
+        callback: C,
+    ) -> Result<F::Output, BlockOnError>
+    where
+        F: Future,
+        C: FnMut(
+            tao::event::Event<'_, ()>,
+            &tao::event_loop::EventLoopWindowTarget<()>,
+            &mut tao::event_loop::ControlFlow,
+        ),
+    {
+        block_on::tao::block_on_with_callback(self, future, callback)
+    }
+
     #[cfg(feature = "event")]
     fn block_on_with_events<F, Output>(&mut self, handler: F) -> Result<Output, BlockOnError>
     where
@@ -188,13 +277,30 @@ impl EventLoopBlockOn for tao::event_loop::EventLoop<()> {
     }
 }
 
-#[cfg(all(feature = "winit", not(any(target_os = "ios", target_arch = "wasm32"))))]
+// All-feature documentation uses Tao's callback signature, like the root event API.
+#[cfg(all(
+    feature = "winit",
+    not(feature = "tao"),
+    not(any(target_os = "ios", target_arch = "wasm32"))
+))]
 impl EventLoopBlockOn for winit::event_loop::EventLoop<()> {
     fn block_on<F>(&mut self, future: F) -> Result<F::Output, BlockOnError>
     where
         F: Future,
     {
         block_on::winit::block_on(self, future)
+    }
+
+    fn block_on_with_callback<F, C>(
+        &mut self,
+        future: F,
+        callback: C,
+    ) -> Result<F::Output, BlockOnError>
+    where
+        F: Future,
+        C: FnMut(winit::event::Event<()>, &winit::event_loop::ActiveEventLoop),
+    {
+        block_on::winit::block_on_with_callback(self, future, callback)
     }
 
     #[cfg(feature = "event")]

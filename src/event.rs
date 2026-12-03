@@ -3,7 +3,7 @@
 //! With the feature enabled,
 //! [`EventLoopBlockOn::block_on_with_events`](crate::EventLoopBlockOn::block_on_with_events)
 //! passes the future an [`Event`] handle. [`Event`] implements
-//! [`futures_core::Stream`](futures_lite::Stream)
+//! [`futures_core::Stream`]
 //! with item type [`EventKind`], yielding backend events as they arrive. Operations that
 //! must run on the event-loop thread — creating windows, changing control flow, etc. — can
 //! be submitted with [`Submitter::submit`] and are executed there, with the result sent back
@@ -63,7 +63,7 @@ use std::sync::{
 };
 
 use async_channel::{Receiver, Sender};
-use futures_lite::Stream;
+use futures_core::Stream;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 

@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use async_channel::{Receiver, Sender};
-use futures_lite::Stream;
+use futures_core::Stream;
 use tao::dpi::PhysicalSize;
 use tao::event_loop::{ControlFlow, EventLoopProxy, EventLoopWindowTarget};
 
@@ -40,7 +40,7 @@ pub(crate) type Operation = Box<dyn FnOnce(&EventLoopWindowTarget<()>, &mut Cont
 ///
 /// This is the value handed to the future by
 /// [`block_on_with_events`](crate::EventLoopBlockOn::block_on_with_events). It implements
-/// [`futures_lite::Stream`] with item type [`EventKind`], yielding backend events as they
+/// [`futures_core::Stream`] with item type [`EventKind`], yielding backend events as they
 /// arrive, and its [`submit`](Submitter::submit) method runs closures on the event-loop
 /// thread. Use [`Event::submitter`] to submit from separate tasks.
 ///
