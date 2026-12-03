@@ -42,17 +42,42 @@ subscriber。
 
 ## 运行 Future
 
+创建事件循环时，请将用户事件类型设为零大小的 `taao::FuturePoll`。
+驱动仅在初始化时首次轮询 Future，此后只在收到用户事件通知时轮询。
+
 ```rust,ignore
-use tao::event_loop::EventLoop;
+use tao::event_loop::EventLoopBuilder;
 use taao::EventLoopBlockOn;
 
-let mut event_loop = EventLoop::new();
+let mut event_loop = EventLoopBuilder::<taao::FuturePoll>::with_user_event().build();
 let value = event_loop.block_on(async { 42 })?;
 assert_eq!(value, 42);
 ```
 
 `block_on` 驱动事件循环，并在 Future 完成后返回。Future 被唤醒时，库会通过事件循环代理通知事件循环线程继续 poll。`block_on`
 不会将后端事件转发给调用方。
+
+## 同步事件回调
+
+`block_on_with_callback(future, callback)` 在事件循环线程同步分发原始后端事件，
+无需启用 `event` feature，也不创建事件队列。回调可以借用局部状态。
+内部唤醒事件会被过滤，循环阶段事件会直接传给回调。请保持回调简短，避免阻塞事件处理。
+
+Tao 回调接收事件、窗口目标和可变的控制流：
+
+```rust,ignore
+let value = event_loop.block_on_with_callback(async { 42 }, |event, target, control_flow| {
+    if let tao::event::Event::WindowEvent {
+        event: tao::event::WindowEvent::CloseRequested, ..
+    } = event {
+        *control_flow = tao::event_loop::ControlFlow::Exit;
+    }
+})?;
+```
+
+winit 使用 `|event, active_event_loop| { ... }`。可在回调中通过后端上下文直接创建窗口、
+修改控制流或退出循环。回调设置的控制流会被保留；Future 完成后，循环退出并返回其结果。
+如果回调在 Future 完成前退出循环，则返回 `BlockOnError::EventLoopExited`。
 
 ## 接收事件和提交操作
 
